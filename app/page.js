@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -9,36 +9,25 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   MapPin, Heart, Sparkles, Leaf, Sun, Gift, Flower2,
-  User, LogIn, LogOut, Plus, X, Upload, Image as ImageIcon,
-  Flag, Check, Trash2, Menu, ChevronLeft, ChevronRight,
+  User, LogIn, LogOut, Plus, X, Upload,
+  Flag, Check, Trash2, ChevronLeft, ChevronRight,
   Globe, BookOpen, Settings
 } from 'lucide-react';
 
 // Dynamic import for map to avoid SSR issues
-const MapContainer = dynamic(
-  () => import('react-leaflet').then(mod => mod.MapContainer),
-  { ssr: false }
-);
-const TileLayer = dynamic(
-  () => import('react-leaflet').then(mod => mod.TileLayer),
-  { ssr: false }
-);
-const Marker = dynamic(
-  () => import('react-leaflet').then(mod => mod.Marker),
-  { ssr: false }
-);
-const Popup = dynamic(
-  () => import('react-leaflet').then(mod => mod.Popup),
-  { ssr: false }
-);
-const useMapEvents = dynamic(
-  () => import('react-leaflet').then(mod => mod.useMapEvents),
-  { ssr: false }
-);
+const MapView = dynamic(() => import('@/components/MapView'), {
+  ssr: false,
+  loading: () => (
+    <div className="h-full w-full flex items-center justify-center bg-gray-100">
+      <div className="text-center">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto"></div>
+        <p className="mt-4 text-muted-foreground">Loading map...</p>
+      </div>
+    </div>
+  ),
+});
 
 // Emotion configuration
 const EMOTIONS = [
@@ -50,54 +39,6 @@ const EMOTIONS = [
   { name: 'healing', icon: Flower2, color: '#14b8a6', label: 'Healing' },
 ];
 
-const getEmotionColor = (emotions) => {
-  if (!emotions || emotions.length === 0) return '#6366f1';
-  const emotion = EMOTIONS.find(e => e.name === emotions[0]);
-  return emotion?.color || '#6366f1';
-};
-
-// Map click handler component
-function MapClickHandler({ onMapClick }) {
-  const [MapEventsComponent, setMapEventsComponent] = useState(null);
-
-  useEffect(() => {
-    import('react-leaflet').then(mod => {
-      const Handler = () => {
-        mod.useMapEvents({
-          click: (e) => {
-            onMapClick(e.latlng);
-          },
-        });
-        return null;
-      };
-      setMapEventsComponent(() => Handler);
-    });
-  }, [onMapClick]);
-
-  return MapEventsComponent ? <MapEventsComponent /> : null;
-}
-
-// Custom marker icon creator
-function createCustomIcon(color) {
-  if (typeof window === 'undefined') return null;
-  const L = require('leaflet');
-  return L.divIcon({
-    className: 'custom-marker',
-    html: `<div style="
-      background-color: ${color};
-      width: 32px;
-      height: 32px;
-      border-radius: 50% 50% 50% 0;
-      transform: rotate(-45deg);
-      border: 3px solid white;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
-    "></div>`,
-    iconSize: [32, 32],
-    iconAnchor: [16, 32],
-    popupAnchor: [0, -32],
-  });
-}
-
 export default function App() {
   // Auth state
   const [user, setUser] = useState(null);
@@ -108,7 +49,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(false);
 
   // App state
-  const [currentView, setCurrentView] = useState('map'); // map, feed, profile, admin
+  const [currentView, setCurrentView] = useState('map');
   const [memories, setMemories] = useState([]);
   const [pendingMemories, setPendingMemories] = useState([]);
   const [myMemories, setMyMemories] = useState([]);
@@ -286,6 +227,13 @@ export default function App() {
       .catch(console.error);
   };
 
+  // Marker click handler
+  const handleMarkerClick = (memory) => {
+    setSelectedMemory(memory);
+    setPhotoCarouselIndex(0);
+    setMemoryDetailModal(true);
+  };
+
   // Photo upload handler
   const handlePhotoUpload = (e) => {
     const files = Array.from(e.target.files);
@@ -361,7 +309,11 @@ export default function App() {
     try {
       const res = await fetch(`/api/admin/approve/${memoryId}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { 
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({}),
       });
       if (res.ok) {
         toast.success('Memory approved!');
@@ -377,7 +329,11 @@ export default function App() {
     try {
       const res = await fetch(`/api/admin/reject/${memoryId}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { 
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({}),
       });
       if (res.ok) {
         toast.success('Memory rejected');
@@ -394,6 +350,7 @@ export default function App() {
       const res = await fetch(`/api/report/${memoryId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
       });
       if (res.ok) {
         toast.success('Memory reported. Thank you for keeping our community safe.');
@@ -570,37 +527,16 @@ export default function App() {
         {/* Map View */}
         {currentView === 'map' && isMapReady && (
           <div className="absolute inset-0">
-            <MapContainer
-              center={[20, 0]}
-              zoom={2}
-              className="h-full w-full"
-              scrollWheelZoom={true}
-            >
-              <TileLayer
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              />
-              <MapClickHandler onMapClick={handleMapClick} />
-              {memories.map((memory) => (
-                <Marker
-                  key={memory.id}
-                  position={[memory.lat, memory.lng]}
-                  icon={createCustomIcon(getEmotionColor(memory.emotions))}
-                  eventHandlers={{
-                    click: () => {
-                      setSelectedMemory(memory);
-                      setPhotoCarouselIndex(0);
-                      setMemoryDetailModal(true);
-                    },
-                  }}
-                />
-              ))}
-            </MapContainer>
+            <MapView
+              memories={memories}
+              onMapClick={handleMapClick}
+              onMarkerClick={handleMarkerClick}
+            />
 
             {/* Floating action button */}
             {user && (
               <Button
-                className="absolute bottom-6 right-6 rounded-full w-14 h-14 shadow-lg"
+                className="absolute bottom-6 right-6 rounded-full w-14 h-14 shadow-lg z-[1000]"
                 onClick={() => {
                   toast.info('Click anywhere on the map to create a memory');
                 }}
@@ -611,7 +547,7 @@ export default function App() {
 
             {/* Instructions overlay */}
             {!user && (
-              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-white/90 backdrop-blur px-6 py-3 rounded-full shadow-lg">
+              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-white/90 backdrop-blur px-6 py-3 rounded-full shadow-lg z-[1000]">
                 <p className="text-sm text-muted-foreground">
                   <LogIn className="w-4 h-4 inline mr-2" />
                   Log in to pin your emotional memories to the map
