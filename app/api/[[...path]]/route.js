@@ -1,104 +1,292 @@
-import { MongoClient } from 'mongodb'
-import { v4 as uuidv4 } from 'uuid'
-import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server';
+import { getCollection } from '@/lib/db';
+import { createUser, loginUser, getUserFromToken } from '@/lib/auth';
+import { v4 as uuidv4 } from 'uuid';
 
-// MongoDB connection
-let client
-let db
+// CORS headers
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
 
-async function connectToMongo() {
-  if (!client) {
-    client = new MongoClient(process.env.MONGO_URL)
-    await client.connect()
-    db = client.db(process.env.DB_NAME)
+// Helper to get user from request
+async function getUser(request) {
+  const authHeader = request.headers.get('Authorization');
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
   }
-  return db
+  const token = authHeader.split(' ')[1];
+  return getUserFromToken(token);
 }
 
-// Helper function to handle CORS
-function handleCORS(response) {
-  response.headers.set('Access-Control-Allow-Origin', process.env.CORS_ORIGINS || '*')
-  response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-  response.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-  response.headers.set('Access-Control-Allow-Credentials', 'true')
-  return response
-}
+// Emotions list
+const EMOTIONS = ['love', 'loss', 'growth', 'joy', 'gratitude', 'healing'];
 
-// OPTIONS handler for CORS
 export async function OPTIONS() {
-  return handleCORS(new NextResponse(null, { status: 200 }))
+  return NextResponse.json({}, { headers: corsHeaders });
 }
 
-// Route handler function
-async function handleRoute(request, { params }) {
-  const { path = [] } = params
-  const route = `/${path.join('/')}`
-  const method = request.method
-
+export async function GET(request, { params }) {
+  const path = params?.path?.join('/') || '';
+  
   try {
-    const db = await connectToMongo()
-
-    // Root endpoint - GET /api/root (since /api/ is not accessible with catch-all)
-    if (route === '/root' && method === 'GET') {
-      return handleCORS(NextResponse.json({ message: "Hello World" }))
+    // Health check
+    if (path === '' || path === 'health') {
+      return NextResponse.json({ status: 'ok', message: 'Emotional Memory Map API' }, { headers: corsHeaders });
     }
-    // Root endpoint - GET /api/root (since /api/ is not accessible with catch-all)
-    if (route === '/' && method === 'GET') {
-      return handleCORS(NextResponse.json({ message: "Hello World" }))
+    
+    // Get emotions list
+    if (path === 'emotions') {
+      return NextResponse.json({ emotions: EMOTIONS }, { headers: corsHeaders });
     }
-
-    // Status endpoints - POST /api/status
-    if (route === '/status' && method === 'POST') {
-      const body = await request.json()
-      
-      if (!body.client_name) {
-        return handleCORS(NextResponse.json(
-          { error: "client_name is required" }, 
-          { status: 400 }
-        ))
+    
+    // Get current user
+    if (path === 'auth/me') {
+      const user = await getUser(request);
+      if (!user) {
+        return NextResponse.json({ error: 'Not authenticated' }, { status: 401, headers: corsHeaders });
       }
-
-      const statusObj = {
-        id: uuidv4(),
-        client_name: body.client_name,
-        timestamp: new Date()
-      }
-
-      await db.collection('status_checks').insertOne(statusObj)
-      return handleCORS(NextResponse.json(statusObj))
+      return NextResponse.json({ user: { id: user.id, email: user.email, name: user.name, isAdmin: user.isAdmin } }, { headers: corsHeaders });
     }
-
-    // Status endpoints - GET /api/status
-    if (route === '/status' && method === 'GET') {
-      const statusChecks = await db.collection('status_checks')
-        .find({})
-        .limit(1000)
-        .toArray()
-
-      // Remove MongoDB's _id field from response
-      const cleanedStatusChecks = statusChecks.map(({ _id, ...rest }) => rest)
+    
+    // Get all approved memories (for map)
+    if (path === 'memories') {
+      const { searchParams } = new URL(request.url);
+      const emotion = searchParams.get('emotion');
+      const status = searchParams.get('status') || 'APPROVED';
       
-      return handleCORS(NextResponse.json(cleanedStatusChecks))
+      const memories = await getCollection('memories');
+      const query = { status };
+      if (emotion) {
+        query.emotions = emotion;
+      }
+      
+      const result = await memories.find(query).sort({ createdAt: -1 }).toArray();
+      return NextResponse.json({ memories: result }, { headers: corsHeaders });
     }
-
-    // Route not found
-    return handleCORS(NextResponse.json(
-      { error: `Route ${route} not found` }, 
-      { status: 404 }
-    ))
-
+    
+    // Get single memory
+    if (path.startsWith('memories/')) {
+      const memoryId = path.split('/')[1];
+      const memories = await getCollection('memories');
+      const memory = await memories.findOne({ id: memoryId });
+      
+      if (!memory) {
+        return NextResponse.json({ error: 'Memory not found' }, { status: 404, headers: corsHeaders });
+      }
+      
+      return NextResponse.json({ memory }, { headers: corsHeaders });
+    }
+    
+    // Get user's own memories
+    if (path === 'my-memories') {
+      const user = await getUser(request);
+      if (!user) {
+        return NextResponse.json({ error: 'Not authenticated' }, { status: 401, headers: corsHeaders });
+      }
+      
+      const memories = await getCollection('memories');
+      const result = await memories.find({ authorId: user.id }).sort({ createdAt: -1 }).toArray();
+      return NextResponse.json({ memories: result }, { headers: corsHeaders });
+    }
+    
+    // Admin: Get pending memories
+    if (path === 'admin/pending') {
+      const user = await getUser(request);
+      if (!user || !user.isAdmin) {
+        return NextResponse.json({ error: 'Not authorized' }, { status: 403, headers: corsHeaders });
+      }
+      
+      const memories = await getCollection('memories');
+      const result = await memories.find({ status: 'PENDING' }).sort({ createdAt: -1 }).toArray();
+      return NextResponse.json({ memories: result }, { headers: corsHeaders });
+    }
+    
+    return NextResponse.json({ error: 'Not found' }, { status: 404, headers: corsHeaders });
   } catch (error) {
-    console.error('API Error:', error)
-    return handleCORS(NextResponse.json(
-      { error: "Internal server error" }, 
-      { status: 500 }
-    ))
+    console.error('GET Error:', error);
+    return NextResponse.json({ error: error.message }, { status: 500, headers: corsHeaders });
   }
 }
 
-// Export all HTTP methods
-export const GET = handleRoute
-export const POST = handleRoute
-export const PUT = handleRoute
-export const DELETE = handleRoute
-export const PATCH = handleRoute
+export async function POST(request, { params }) {
+  const path = params?.path?.join('/') || '';
+  
+  try {
+    const body = await request.json();
+    
+    // Register
+    if (path === 'auth/register') {
+      const { email, password, name } = body;
+      if (!email || !password) {
+        return NextResponse.json({ error: 'Email and password required' }, { status: 400, headers: corsHeaders });
+      }
+      
+      const user = await createUser(email, password, name);
+      return NextResponse.json({ user, message: 'Registration successful' }, { headers: corsHeaders });
+    }
+    
+    // Login
+    if (path === 'auth/login') {
+      const { email, password } = body;
+      if (!email || !password) {
+        return NextResponse.json({ error: 'Email and password required' }, { status: 400, headers: corsHeaders });
+      }
+      
+      const result = await loginUser(email, password);
+      return NextResponse.json(result, { headers: corsHeaders });
+    }
+    
+    // Create memory
+    if (path === 'memories') {
+      const user = await getUser(request);
+      if (!user) {
+        return NextResponse.json({ error: 'Must be logged in to create a memory' }, { status: 401, headers: corsHeaders });
+      }
+      
+      const { title, story, lat, lng, address, emotions, photos } = body;
+      
+      // Validation
+      if (!title || title.length < 10) {
+        return NextResponse.json({ error: 'Title must be at least 10 characters' }, { status: 400, headers: corsHeaders });
+      }
+      if (!story || story.length < 120) {
+        return NextResponse.json({ error: 'Story must be at least 120 characters' }, { status: 400, headers: corsHeaders });
+      }
+      if (lat === undefined || lng === undefined) {
+        return NextResponse.json({ error: 'Location is required' }, { status: 400, headers: corsHeaders });
+      }
+      if (!emotions || emotions.length === 0) {
+        return NextResponse.json({ error: 'At least one emotion must be selected' }, { status: 400, headers: corsHeaders });
+      }
+      if (!photos || photos.length === 0) {
+        return NextResponse.json({ error: 'At least one photo is required' }, { status: 400, headers: corsHeaders });
+      }
+      
+      const memory = {
+        id: uuidv4(),
+        title,
+        story,
+        lat,
+        lng,
+        address: address || '',
+        emotions,
+        photos,
+        authorId: user.id,
+        authorName: user.name,
+        authorEmail: user.email,
+        status: 'PENDING',
+        reported: false,
+        createdAt: new Date(),
+        updatedAt: new Date()
+      };
+      
+      const memories = await getCollection('memories');
+      await memories.insertOne(memory);
+      
+      return NextResponse.json({ memory, message: 'Memory created and pending approval' }, { headers: corsHeaders });
+    }
+    
+    // Report memory
+    if (path.startsWith('report/')) {
+      const memoryId = path.split('/')[1];
+      const memories = await getCollection('memories');
+      
+      await memories.updateOne(
+        { id: memoryId },
+        { $set: { reported: true, updatedAt: new Date() } }
+      );
+      
+      return NextResponse.json({ message: 'Memory reported' }, { headers: corsHeaders });
+    }
+    
+    // Admin: Approve memory
+    if (path.startsWith('admin/approve/')) {
+      const user = await getUser(request);
+      if (!user || !user.isAdmin) {
+        return NextResponse.json({ error: 'Not authorized' }, { status: 403, headers: corsHeaders });
+      }
+      
+      const memoryId = path.split('/')[2];
+      const memories = await getCollection('memories');
+      
+      await memories.updateOne(
+        { id: memoryId },
+        { $set: { status: 'APPROVED', updatedAt: new Date() } }
+      );
+      
+      return NextResponse.json({ message: 'Memory approved' }, { headers: corsHeaders });
+    }
+    
+    // Admin: Reject memory
+    if (path.startsWith('admin/reject/')) {
+      const user = await getUser(request);
+      if (!user || !user.isAdmin) {
+        return NextResponse.json({ error: 'Not authorized' }, { status: 403, headers: corsHeaders });
+      }
+      
+      const memoryId = path.split('/')[2];
+      const memories = await getCollection('memories');
+      
+      await memories.updateOne(
+        { id: memoryId },
+        { $set: { status: 'REJECTED', updatedAt: new Date() } }
+      );
+      
+      return NextResponse.json({ message: 'Memory rejected' }, { headers: corsHeaders });
+    }
+    
+    // Make user admin (for setup)
+    if (path === 'admin/make-admin') {
+      const { email, secretKey } = body;
+      if (secretKey !== 'memory-map-admin-2024') {
+        return NextResponse.json({ error: 'Invalid secret key' }, { status: 403, headers: corsHeaders });
+      }
+      
+      const users = await getCollection('users');
+      await users.updateOne({ email }, { $set: { isAdmin: true } });
+      
+      return NextResponse.json({ message: 'User is now admin' }, { headers: corsHeaders });
+    }
+    
+    return NextResponse.json({ error: 'Not found' }, { status: 404, headers: corsHeaders });
+  } catch (error) {
+    console.error('POST Error:', error);
+    return NextResponse.json({ error: error.message }, { status: 500, headers: corsHeaders });
+  }
+}
+
+export async function DELETE(request, { params }) {
+  const path = params?.path?.join('/') || '';
+  
+  try {
+    const user = await getUser(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Not authenticated' }, { status: 401, headers: corsHeaders });
+    }
+    
+    // Delete own memory
+    if (path.startsWith('memories/')) {
+      const memoryId = path.split('/')[1];
+      const memories = await getCollection('memories');
+      
+      const memory = await memories.findOne({ id: memoryId });
+      if (!memory) {
+        return NextResponse.json({ error: 'Memory not found' }, { status: 404, headers: corsHeaders });
+      }
+      
+      if (memory.authorId !== user.id && !user.isAdmin) {
+        return NextResponse.json({ error: 'Not authorized' }, { status: 403, headers: corsHeaders });
+      }
+      
+      await memories.deleteOne({ id: memoryId });
+      return NextResponse.json({ message: 'Memory deleted' }, { headers: corsHeaders });
+    }
+    
+    return NextResponse.json({ error: 'Not found' }, { status: 404, headers: corsHeaders });
+  } catch (error) {
+    console.error('DELETE Error:', error);
+    return NextResponse.json({ error: error.message }, { status: 500, headers: corsHeaders });
+  }
+}
