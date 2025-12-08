@@ -114,7 +114,12 @@ export async function POST(request, { params }) {
   const path = params?.path?.join('/') || '';
   
   try {
-    const body = await request.json();
+    let body = {};
+    try {
+      body = await request.json();
+    } catch (e) {
+      // Some endpoints don't require a body
+    }
     
     // Register
     if (path === 'auth/register') {
